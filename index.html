@@ -627,6 +627,14 @@ main { padding: 24px 0 48px; }
 }
 .resp-tag-obs { background: #E6EDE4; color: #3F5C33; }
 .resp-tag-mod { background: #EDE3D6; color: var(--accent); }
+/* Hospital figures read from CDC's Wednesday preliminary copy. */
+.resp-tag-prelim { background: #F5EFE2; color: #6B5320; }
+.resp-prelim-note {
+  font-size: 0.66rem;
+  line-height: 1.4;
+  color: var(--text-muted);
+  margin-top: 7px;
+}
 
 /* The modeled block must never read as observed surveillance. Dashed rule plus a
    tinted ground carry that distinction without relying on the badge alone. */
@@ -1050,12 +1058,13 @@ footer a { color: var(--text-secondary); }
   <div class="container">
     Data sources: <a href="https://data.cdc.gov/NNDSS/NNDSS-Weekly-Data/x9gk-5huc" target="_blank">CDC NNDSS</a> ·
     <a href="https://data.cdc.gov/d/rdmq-nq56" target="_blank">CDC NSSP ED visits</a> ·
-    <a href="https://data.cdc.gov/d/ua7e-t2fy" target="_blank">CDC NHSN hospital respiratory</a> ·
+    <a href="https://data.cdc.gov/d/ua7e-t2fy" target="_blank">CDC NHSN hospital respiratory</a>
+    (<a href="https://data.cdc.gov/d/mpgq-jmmr" target="_blank">preliminary</a>) ·
     <a href="https://data.cdc.gov/d/ahfs-x44r" target="_blank">CDC Epidemic Trends and Rt</a> ·
     <a href="https://github.com/globaldothealth/outbreak-data/tree/main/Ebola%20BVD" target="_blank">Global.health Ebola BVD 2026 line list</a> (CC BY 4.0) ·
     <a href="https://www.who.int/emergencies/disease-outbreak-news" target="_blank">WHO DON</a> ·
     For situational awareness only — not a clinical resource.
-    <div class="build-timestamp">Dashboard page last modified: 2026-11-19 09:19 AM CST</div>
+    <div class="build-timestamp">Dashboard page last modified: 2026-11-30 08:09 AM CST</div>
   </div>
 </footer>
 
@@ -1556,6 +1565,7 @@ async function fetchCDC() {
 //
 //   BURDEN    rdmq-nq56  NSSP  share of all ED visits           (observed)
 //   SEVERITY  ua7e-t2fy  NHSN  hospital admissions per 100k     (observed)
+//             mpgq-jmmr  NHSN  same data, Wednesday preliminary copy
 //   DIRECTION ahfs-x44r  CFA   modeled Rt, nowcast              (modeled)
 //
 // NSSP and the Rt model share an upstream data system, so they are burden versus
@@ -1685,25 +1695,82 @@ async function fetchRespED() {
   return { weekEnd, rows, history };
 }
 
-// ── Severity: NHSN weekly hospital respiratory data (ua7e-t2fy) ──
+// ── Severity: NHSN weekly hospital respiratory data ──
+// CDC publishes the same NHSN hospital data in two datasets:
+//   ua7e-t2fy  the regular release, updated Fridays
+//   mpgq-jmmr  the "Preliminary" release, updated Wednesdays
+// Both hold every week back to 2020 with the same columns and the same
+// jurisdiction codes (checked against live responses). The Wednesday copy gets
+// each new week two days sooner, with two fewer days of late hospital reports.
+//
+// The page reads whichever copy has the newer week, and the Friday copy when they
+// match. Why: CDC skipped the Friday 2026-11-27 release (the day after
+// Thanksgiving), so the Friday copy stayed on the week ending Nov 14 while the
+// Wednesday copy already had Nov 21, and the page showed a week-old hospital
+// block under a red "Stale" chip. When the Wednesday copy is used, the chip and
+// the card both say "preliminary" so it never passes for the regular release.
+//
 // jurisdiction mixes real jurisdictions with a national "USA" row and ten
 // "Region N" HHS rollups. The rollups are dropped for the same reason the NNDSS
 // census-division rows are.
+const NHSN_DATASETS = [
+  { id: 'ua7e-t2fy', preliminary: false, name: 'Friday release' },
+  { id: 'mpgq-jmmr', preliminary: true,  name: 'Wednesday preliminary release' }
+];
+
 async function fetchRespHosp() {
-  const latestRows = await socrataJSON('ua7e-t2fy', { '$select': 'max(weekendingdate) as latest' });
-  const weekEnd = isoDay(latestRows?.[0]?.latest);
-  if (!weekEnd) throw new Error('no weekendingdate published in ua7e-t2fy');
+  const latest = await Promise.allSettled(NHSN_DATASETS.map(ds =>
+    socrataJSON(ds.id, { '$select': 'max(weekendingdate) as latest' })
+      .then(r => isoDay(r?.[0]?.latest))));
 
-  const rows = await socrataJSON('ua7e-t2fy', {
-    '$select': 'jurisdiction,totalconfc19newadmper100k,totalconfflunewadmper100k,' +
-               'totalconfrsvnewadmper100k,pctconfc19inptbeds,pctconffluinptbeds,' +
-               'pctconfrsvinptbeds,totalconfc19newadmpctchg,totalconfflunewadmpctchg,' +
-               'totalconfrsvnewadmpctchg',
-    '$where': `weekendingdate='${weekEnd}T00:00:00.000'`,
-    '$limit': '200'
-  });
+  const found = NHSN_DATASETS.map((ds, i) => ({
+    ...ds,
+    weekEnd: latest[i].status === 'fulfilled' ? latest[i].value : null,
+    problem: latest[i].status === 'rejected'
+      ? String(latest[i].reason?.message || latest[i].reason)
+      : (latest[i].value ? null : `${ds.id} returned no weeks`)
+  }));
+  const regular = found.find(c => !c.preliminary);
 
-  return { weekEnd, rows };
+  // Newest week first; on a tie the regular Friday copy goes first.
+  const candidates = found.filter(c => c.weekEnd).sort((a, b) =>
+    (a.weekEnd < b.weekEnd ? 1 : a.weekEnd > b.weekEnd ? -1 : 0) ||
+    (a.preliminary === b.preliminary ? 0 : a.preliminary ? 1 : -1));
+
+  if (!candidates.length) {
+    throw new Error('Neither CDC hospital dataset could be read. ' +
+      found.map(c => `${c.name}: ${c.problem}`).join('. '));
+  }
+
+  // If the chosen copy fails on the row query, fall back to the other one.
+  let lastErr = null;
+  for (const c of candidates) {
+    try {
+      const rows = await socrataJSON(c.id, {
+        '$select': 'jurisdiction,totalconfc19newadmper100k,totalconfflunewadmper100k,' +
+                   'totalconfrsvnewadmper100k,pctconfc19inptbeds,pctconffluinptbeds,' +
+                   'pctconfrsvinptbeds,totalconfc19newadmpctchg,totalconfflunewadmpctchg,' +
+                   'totalconfrsvnewadmpctchg',
+        '$where': `weekendingdate='${c.weekEnd}T00:00:00.000'`,
+        '$limit': '200'
+      });
+      if (!Array.isArray(rows) || !rows.length) {
+        throw new Error(`${c.id} returned no rows for the week ending ${c.weekEnd}`);
+      }
+      return {
+        weekEnd: c.weekEnd,
+        rows,
+        dataset: c.id,
+        preliminary: c.preliminary,
+        // What the regular Friday copy holds, so the page can say how far
+        // behind it is (null when it could not be read).
+        regularWeekEnd: regular ? regular.weekEnd : null
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
 }
 
 // ── Direction: CDC Epidemic Trends and Rt (ahfs-x44r) ──
@@ -2379,6 +2446,8 @@ function processResp(edRes, hospRes, rtRes) {
     pathogens, errors, todayISO,
     edWeekEnd: ed?.weekEnd || null,
     hospWeekEnd: hosp?.weekEnd || null,
+    hospPreliminary: !!hosp?.preliminary,
+    hospRegularWeekEnd: hosp?.regularWeekEnd || null,
     rtAsOf: rt?.asOf || null,
     rtEstDate: rt?.estDate || null,
     edFresh, hospFresh, rtFresh,
@@ -2779,7 +2848,8 @@ function renderResp(data) {
 
   // ── Per-feed freshness. Three separate indicators, because a seasonal pause in
   //    one is not a problem in the others. ──
-  const feedChip = (name, label, fresh, weekLabel, err) => {
+  // extra: optional plain-text sentence appended after the freshness line.
+  const feedChip = (name, label, fresh, weekLabel, err, extra) => {
     if (err) {
       return `<div class="resp-feed freshness-stale">
           <span class="freshness-dot stale"></span>
@@ -2790,20 +2860,32 @@ function renderResp(data) {
     const age = fresh.days === null ? 'unknown'
       : fresh.days === 0 ? 'today'
       : fresh.days + ' day' + (fresh.days === 1 ? '' : 's') + ' ago';
+    const more = extra ? ' ' + esc(extra) : '';
     return fresh.live
       ? `<div class="resp-feed freshness-live">
            <span class="freshness-dot live"></span>
-           <span><span class="resp-feed-name">${esc(name)}</span><strong>Live.</strong> ${esc(label)} ${fmtDate(weekLabel)} (${age}).</span>
+           <span><span class="resp-feed-name">${esc(name)}</span><strong>Live.</strong> ${esc(label)} ${fmtDate(weekLabel)} (${age}).${more}</span>
          </div>`
       : `<div class="resp-feed freshness-stale">
            <span class="freshness-dot stale"></span>
-           <span><span class="resp-feed-name">${esc(name)}</span><strong>Stale.</strong> ${esc(label)} ${fmtDate(weekLabel)}, ${fresh.days} days ago (window ${RESP_FRESHNESS_WINDOW_DAYS}).</span>
+           <span><span class="resp-feed-name">${esc(name)}</span><strong>Stale.</strong> ${esc(label)} ${fmtDate(weekLabel)}, ${fresh.days} days ago (window ${RESP_FRESHNESS_WINDOW_DAYS}).${more}</span>
          </div>`;
   };
 
+  // When the hospital figures come from CDC's Wednesday preliminary copy, say so
+  // on the chip, and say where the regular Friday copy stands.
+  const hospPrelim = data.hospPreliminary;
+  const hospRegularBehind = hospPrelim && data.hospRegularWeekEnd &&
+    data.hospRegularWeekEnd < data.hospWeekEnd;
+  const hospExtra = !hospPrelim ? ''
+    : hospRegularBehind
+      ? `From CDC's Wednesday preliminary release. The regular Friday release still ends ${fmtDate(data.hospRegularWeekEnd)}.`
+      : `From CDC's Wednesday preliminary release, because the regular Friday release could not be read.`;
+
   const feeds = `<div class="resp-feeds">
       ${feedChip('NSSP · ED visits', 'Week ending', data.edFresh, data.edWeekEnd, errors.ed)}
-      ${feedChip('NHSN · hospital', 'Week ending', data.hospFresh, data.hospWeekEnd, errors.hosp)}
+      ${feedChip(hospPrelim ? 'NHSN · hospital · preliminary' : 'NHSN · hospital', 'Week ending',
+                 data.hospFresh, data.hospWeekEnd, errors.hosp, hospExtra)}
       ${feedChip('CFA · modelled Rt', 'Run of', data.rtFresh, data.rtAsOf, errors.rt)}
     </div>`;
 
@@ -2840,7 +2922,8 @@ function renderResp(data) {
            <div class="resp-state-note resp-state-none"><span>Hospital admissions unavailable: ${esc(errors.hosp)}</span></div>
          </div>`
       : `<div class="resp-block resp-block-observed">
-          <div class="resp-block-label">Severity <span class="resp-tag resp-tag-obs">observed</span></div>
+          <div class="resp-block-label">Severity <span class="resp-tag resp-tag-obs">observed</span>${hospPrelim
+            ? ' <span class="resp-tag resp-tag-prelim">preliminary</span>' : ''}</div>
           <div class="resp-table">
             <span></span><span class="rh">MN</span><span class="rh">US</span>
             <span class="rl">New admissions<small>per 100k residents</small></span>
@@ -2850,6 +2933,9 @@ function renderResp(data) {
             <span class="rl">Week over week<small>change in admissions</small></span>
             ${respChg(p.hospChgMn)}${respChg(p.hospChgUs)}
           </div>
+          ${hospPrelim ? `<div class="resp-prelim-note">Week ending ${fmtDate(data.hospWeekEnd)}, from
+            CDC's Wednesday preliminary release of the same hospital data. The newest week can
+            still shift a little as late hospital reports come in.</div>` : ''}
         </div>`;
 
     // State table. Minnesota pinned to the top and highlighted, per the same
@@ -2914,7 +3000,8 @@ function renderResp(data) {
   if (note) {
     const bits = [];
     if (data.edWeekEnd)   bits.push(`ED visits week ending ${fmtDate(data.edWeekEnd)}`);
-    if (data.hospWeekEnd) bits.push(`hospital week ending ${fmtDate(data.hospWeekEnd)}`);
+    if (data.hospWeekEnd) bits.push(`hospital week ending ${fmtDate(data.hospWeekEnd)}` +
+      (data.hospPreliminary ? ' (preliminary)' : ''));
     if (data.rtAsOf)      bits.push(`Rt run ${fmtDate(data.rtAsOf)}`);
     bits.push(`${data.stateCount} jurisdictions`);
     const est = pathogens.filter(p => p.rtStatus.kind === 'active').map(p => p.label);

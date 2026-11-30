@@ -220,7 +220,7 @@ counting, on three deliberately different axes:
 | Axis | Dataset | What it is |
 |---|---|---|
 | **Burden** (observed) | `rdmq-nq56` NSSP ED visit trajectories | Share of all emergency department visits attributable to each pathogen, weekly, by state and sub-state region, with the feed's own trend direction |
-| **Severity** (observed) | `ua7e-t2fy` NHSN weekly hospital respiratory data | New confirmed admissions per 100k, percent of inpatient beds occupied, and week-over-week change, weekly, by jurisdiction |
+| **Severity** (observed) | `ua7e-t2fy` NHSN weekly hospital respiratory data (Friday release), or `mpgq-jmmr`, the same data's Wednesday preliminary release, whichever has the newer week | New confirmed admissions per 100k, percent of inpatient beds occupied, and week-over-week change, weekly, by jurisdiction |
 | **Direction** (modelled) | `ahfs-x44r` CDC Epidemic Trends and Rt (national, state, local) | Modelled Rt with uncertainty, trend category and probability of growth, nowcast so it leads the observed series |
 
 `rdmq-nq56` and `ahfs-x44r` are both derived from the **same upstream NSSP emergency-department
@@ -237,7 +237,7 @@ Re-check `max(date_end)` before ever reintroducing it.
 
 #### Confirmed live JSON field names
 
-All three schemas below were read off live `data.cdc.gov` responses, not inferred from dataset
+All four schemas below were read off live `data.cdc.gov` responses, not inferred from dataset
 descriptions or CSV headers.
 
 **`rdmq-nq56` (NSSP ED visits).** Layout is **wide**: one column per pathogen, not one row per
@@ -268,6 +268,36 @@ directions. The rest are reporting states and must not be rendered as if they we
 | `totalconfc19newadmper100k`, `totalconfflunewadmper100k`, `totalconfrsvnewadmper100k` | New confirmed admissions per 100k |
 | `pctconfc19inptbeds`, `pctconffluinptbeds`, `pctconfrsvinptbeds` | Percent of inpatient beds occupied |
 | `totalconfc19newadmpctchg`, `totalconfflunewadmpctchg`, `totalconfrsvnewadmpctchg` | Week-over-week percent change |
+
+**`mpgq-jmmr` (NHSN hospital, Preliminary).** CDC's Wednesday copy of the same NHSN data.
+Checked on 2026-11-30 against live responses: identical column names for every field above
+(same values returned for all eleven), the identical 67-value `jurisdiction` vocabulary, and full
+history back to 2020, not just the newest week. For weeks both copies hold, Minnesota values
+matched exactly; US values in the Wednesday copy ran 2 to 4% higher for the week ending Nov 14
+because it was refreshed five days later and carried more late reports.
+
+**Why the page reads two NHSN datasets (added 2026-11-30).** `ua7e-t2fy` updates on Fridays
+(its own description is silent on this; observed: rows updated Fri 2026-11-20 16:44 UTC).
+`mpgq-jmmr`'s description says it updates on Wednesdays (observed: Wed 2026-11-25 16:52 UTC). CDC
+skipped the Friday 2026-11-27 release, the day after Thanksgiving. The Friday copy stayed on the
+week ending Nov 14 while the Wednesday copy already had Nov 21, so the page showed a week-old
+hospital block under a red "Stale. Week ending Nov 14, 2026, 16 days ago (window 14)" chip, and
+hid a real Minnesota rise (flu admissions 0.91 to 1.29 per 100k, +42%). Freshness is measured
+from the Saturday the week ends, so the Friday copy is already 6 days old when it lands and 13
+days old just before the next one: the 14-day window left about one day of slack. The
+Wednesday copy lands at 4 days old, leaving about three.
+
+`fetchRespHosp()` asks both datasets for `max(weekendingdate)` in parallel and reads the copy with
+the newer week. **On a tie the Friday copy wins**, since it has had two more days of late
+reports. If the chosen copy's row query fails or returns nothing, it falls back to the other copy.
+If neither returns a week, it throws one sentence naming both failures. When the Wednesday copy is
+used, the page says so in three places: the chip is named `NHSN · hospital · preliminary` and
+says where the Friday copy stands ("The regular Friday release still ends Nov 14, 2026", or
+"could not be read"), the Severity block carries a `preliminary` tag and a one-line note that the
+newest week can still shift, and the `.cdc-note` diagnostic line reads "hospital week ending ...
+(preliminary)". Do not drop those labels: preliminary figures must never pass for the regular
+release. Not yet measured: how much a Wednesday week moves by the following Friday. Compare the
+two copies for the same week on a Wednesday and the Friday after before relying on it closely.
 
 **`ahfs-x44r` (Epidemic Trends and Rt: national, state and local).** Read off live responses on
 2026-11-16. This replaced `5dqz-y4ea` (state-only), which CDC emptied; see "The Rt dataset moved"
@@ -310,9 +340,11 @@ Same never-assume-a-fixed-week discipline as NNDSS.
 GET rdmq-nq56.json?$select=max(week_end) as latest
 GET rdmq-nq56.json?$where=week_end='<latest>T00:00:00.000' AND trend_source in('State','United States')
 
-# NHSN: same shape
+# NHSN: latest week in both copies (in parallel), then that week's rows from the copy
+# with the newer week (Friday copy ua7e-t2fy on a tie, Wednesday copy mpgq-jmmr otherwise)
 GET ua7e-t2fy.json?$select=max(weekendingdate) as latest
-GET ua7e-t2fy.json?$where=weekendingdate='<latest>T00:00:00.000'
+GET mpgq-jmmr.json?$select=max(weekendingdate) as latest
+GET <chosen>.json?$where=weekendingdate='<latest>T00:00:00.000'
 
 # Rt: latest vintage and the per-disease last real estimate (in parallel), then the
 # vintage's newest observed date, then that date's national + state rows
