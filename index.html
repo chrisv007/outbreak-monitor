@@ -1064,7 +1064,7 @@ footer a { color: var(--text-secondary); }
     <a href="https://github.com/globaldothealth/outbreak-data/tree/main/Ebola%20BVD" target="_blank">Global.health Ebola BVD 2026 line list</a> (CC BY 4.0) ·
     <a href="https://www.who.int/emergencies/disease-outbreak-news" target="_blank">WHO DON</a> ·
     For situational awareness only — not a clinical resource.
-    <div class="build-timestamp">Dashboard page last modified: 2026-11-30 08:09 AM CST</div>
+    <div class="build-timestamp">Dashboard page last modified: 2026-12-04 09:34 AM CST</div>
   </div>
 </footer>
 
@@ -2353,14 +2353,6 @@ function processResp(edRes, hospRes, rtRes) {
   const histSeries = (geo, field) =>
     histWeeks.map(w => histRows[geo][w] ? numOrNull(histRows[geo][w][field]) : null);
 
-  // Shared y-scale for the trend charts. Scaling each pathogen to its own max
-  // would turn a flat 0.02% RSV summer into a dramatic-looking mountain range;
-  // one scale across all three keeps the comparison honest and is the whole point
-  // of putting them side by side.
-  let chartMax = 0;
-  RESP_PATHOGENS.forEach(p => ['Minnesota', 'United States'].forEach(g =>
-    histSeries(g, p.edPct).forEach(v => { if (v !== null && v > chartMax) chartMax = v; })));
-
   const pathogens = RESP_PATHOGENS.map(p => {
     const rtStates = rtByDisease[p.rtDisease] || {};
     const lastEstimated = rt?.lastByDisease?.[p.rtDisease] || null;
@@ -2451,7 +2443,6 @@ function processResp(edRes, hospRes, rtRes) {
     rtAsOf: rt?.asOf || null,
     rtEstDate: rt?.estDate || null,
     edFresh, hospFresh, rtFresh,
-    chartMax,
     histWeeks,
     stateCount: roster.length,
     hospJurisdictions: Object.keys(hospByAbbr).length
@@ -2536,10 +2527,30 @@ function respChg(v) {
 const RESP_CHART_COLORS = { mn: '#3A6E2E', us: '#968D81' };
 const respChartData = {};   // pathogen key -> { label, mn, us, weeks, max }
 
-// Round the shared axis maximum up to a clean value whose midpoint is also clean.
+// Each virus chart has its own y-scale, fitted to that virus's Minnesota and US
+// numbers (the two lines inside one chart always share it, so Minnesota against
+// the US stays a fair comparison). This replaced one scale shared by all three
+// charts. The shared scale was set by whichever virus was highest, so in late
+// November 2026 US flu at 3.6% made it 0 to 4% and Minnesota COVID tripling
+// (0.19% to 0.67%) and RSV rising twelve-fold (0.01% to 0.12%) drew as flat
+// lines; at last winter's flu peak (12.56%) it would have been 0 to 15%.
+//
+// RESP_CHART_MIN_MAX is the smallest scale a chart may zoom to. The feed
+// publishes two decimals, so values move in steps of 0.01, and a quiet-season
+// virus wobbles between 0.00% and 0.03%. Zoomed all the way in, that rounding
+// wobble would fill the chart and look like a wave. At 0 to 0.2%, one 0.01 step
+// is 5% of the chart height, so quiet weeks stay a small ripple near the bottom
+// while a real season start (US RSV 0.03% to 0.08% in Oct 2025) still shows.
+const RESP_CHART_MIN_MAX = 0.2;
+
+// Round an axis maximum up to a clean value whose midpoint is also clean, never
+// below RESP_CHART_MIN_MAX. The steps are close together so a chart's highest
+// point always reaches at least two thirds of its height.
 function respNiceMax(v) {
-  const steps = [0.1, 0.2, 0.4, 0.5, 1, 1.5, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 40, 50, 100];
-  return steps.find(s => s >= v) || Math.ceil(v);
+  const steps = [0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.2, 1.5, 2, 3, 4, 5, 6, 8,
+                 10, 12, 15, 20, 30, 40, 50, 60, 80, 100];
+  const target = Math.max(v, RESP_CHART_MIN_MAX);
+  return steps.find(s => s >= target) || Math.ceil(target);
 }
 const respTick = v => +v.toFixed(2) + '%';
 const respShortDate = iso => {
@@ -2594,7 +2605,10 @@ function respChartBlock(p, data) {
   if (!weeks.length || !(enough(p.histMn) || enough(p.histUs))) {
     return '<div class="resp-chart-wrap"><div class="resp-chart-note">Not enough weekly data to draw a trend.</div></div>';
   }
-  const max = respNiceMax(data.chartMax);
+  // This virus's own scale: the highest Minnesota or US week in the window.
+  const peak = Math.max(0, ...p.histMn.concat(p.histUs).filter(v => v !== null));
+  const max = respNiceMax(peak);
+  const floored = peak < RESP_CHART_MIN_MAX;
   respChartData[p.key] = { label: p.label, mn: p.histMn, us: p.histUs, weeks, max };
 
   const cell = v => v === null ? '<span class="rv-none">no data</span>' : respPct(v);
@@ -2609,9 +2623,11 @@ function respChartBlock(p, data) {
         <span><i class="resp-key" style="background:${RESP_CHART_COLORS.us}"></i>United States</span>
       </div>
       <div class="resp-chart" data-key="${esc(p.key)}" tabindex="0" role="img"
-           aria-label="Line chart: weekly share of emergency department visits for ${esc(p.label)}, Minnesota and United States, last ${weeks.length} weeks. Use left and right arrow keys to read each week."></div>
+           aria-label="Line chart: weekly share of emergency department visits for ${esc(p.label)}, Minnesota and United States, last ${weeks.length} weeks, scale 0 to ${respTick(max)}. Use left and right arrow keys to read each week."></div>
       <p class="resp-chart-summary">${respChartSummary(p, weeks)}</p>
-      <div class="resp-chart-note">Last ${weeks.length} weeks, by week ending date. All three virus charts share the same 0 to ${respTick(max)} scale, so line heights compare directly across viruses. Hover or tap the chart to read a week.</div>
+      <div class="resp-chart-note">Last ${weeks.length} weeks, by week ending date. Each virus chart is scaled to its own numbers (this one 0 to ${respTick(max)}, shared by Minnesota and the US), so compare line heights within a chart, not between charts.${
+        floored ? ` At its smallest the scale stops at 0 to ${respTick(RESP_CHART_MIN_MAX)}, so tiny wobbles in a quiet season stay small instead of looking like waves.` : ''
+      } Hover or tap the chart to read a week.</div>
       <details class="resp-chart-table">
         <summary>Weekly numbers</summary>
         <table class="state-table">
