@@ -401,9 +401,39 @@ what it showed. It was rebuilt so it reads without decoding:
 - **Hover/tap crosshair + tooltip** listing both series for that week, the same readout on
   keyboard focus (arrow keys step through weeks), and a collapsed **"Weekly numbers" table**
   so no value is hover-only. Tooltip text goes in through `textContent`.
-- **Shared y-scale across all three viruses is kept on purpose** (same honesty reason as before:
-  a near-zero RSV series must look flat, not like a mountain). The note under each chart says so,
-  and the summary sentence carries the relative change a flat line cannot show.
+- **Each virus chart has its own y-scale, with a floor (changed 2026-12-04).** The scale is
+  fitted to that virus's highest Minnesota or US week in the window (`respNiceMax()`), and the
+  two lines inside one chart always share it, so Minnesota against the US stays a fair
+  comparison. It never zooms in past 0 to `RESP_CHART_MIN_MAX` (0.2%).
+  - *Why the shared scale was dropped.* It used to be one scale across all three charts, kept
+    so a near-zero RSV summer would look flat rather than like a mountain. In practice the
+    shared scale was set by whichever virus was highest, which hid the real trends in the
+    other two. Live data, week ending 2026-11-28: US flu at 3.60% made every chart 0 to 4%,
+    so Minnesota COVID tripling (0.19% to 0.67%) used 12% of its chart's height and RSV rising
+    twelve-fold (0.01% to 0.12%) used 3%; both drew as flat lines. At last winter's flu peak
+    (Minnesota 12.56%, week ending 2025-12-27) the scale would have been 0 to 15%. Replayed on
+    the window ending 2026-01-03: Minnesota COVID went from 7% of its chart's height to 73%,
+    RSV from 3% to 70%.
+  - *Why the floor.* The flat-RSV-summer concern is real and the floor is what answers it.
+    The feed publishes two decimals, so values move in steps of 0.01 and a quiet virus wobbles
+    between 0.00% and 0.03%. With no floor that wobble would fill the chart. At 0 to 0.2% one
+    0.01 step is 5% of the chart height. At a 0.1% floor it would be 10%, and summer RSV
+    (0.00% to 0.04% in the window ending 2026-08-29) would fill 40% of the chart instead of 20%,
+    while a genuine season start (US RSV 0.03% to 0.08% in Oct 2025) still shows. When the
+    floor is in force the note under the chart says so.
+  - *The cost, stated on the page.* Line heights no longer compare between charts: on
+    2026-11-28 the US RSV line sat almost as high as the US flu line at a sixteenth of the
+    size (0.22% against 3.60%). The note under each chart says "compare line heights within a
+    chart, not between charts" and names the scale, the y-axis labels carry it, and the
+    summary sentence gives the actual percentages. Do not remove that note.
+  - *Rounding steps* (`0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1, 1.2, 1.5, 2, 3, ...`) are close
+    together so the highest point always reaches at least two thirds of the chart, and every
+    midpoint prints cleanly at two decimals (`0.15%`, `0.75%`, `7.5%`). `0.25` is left out on
+    purpose: its midpoint would print as `0.13%`.
+  - *Rejected:* a log scale (shows relative change well, but cannot draw the 0.00% weeks the
+    feed does publish, and is hard to read for a general audience); indexing each line to its
+    first week (a 0.01% start turns small moves into thousands of percent); a "shared / own
+    scale" toggle (more controls for a comparison the percentages already give).
 - **Colours:** Minnesota `#3A6E2E` (accent, the series the card is about), US `#968D81` (grey
   context line). Checked with the dataviz palette validator against the card surface `#FAF7F0`:
   both clear 3:1 contrast and the pair separates under colour-blind simulation (protan
